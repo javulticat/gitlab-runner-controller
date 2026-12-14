@@ -48,6 +48,7 @@ type Controller struct {
 	metrics        *Metrics
 	stopping       atomic.Bool
 	runnerPolicies map[int64]gitlab.RunnerPolicy
+	runnerOptions  map[string]json.RawMessage
 }
 
 func Binding(cfg config.Config) string {
@@ -62,7 +63,6 @@ func Binding(cfg config.Config) string {
 }
 
 func New(cfg config.Config, store *state.Store, jobs JobsAPI, providers map[string]provider.Provider, logger *slog.Logger) (*Controller, error) {
-	c := &Controller{cfg: cfg, store: store, jobs: jobs, providers: providers, log: logger, wake: make(chan struct{}, 1), now: time.Now, first: true, metrics: NewMetrics()}
 	for name := range cfg.Providers {
 		if providers[name] == nil {
 			return nil, fmt.Errorf("provider %s is not registered", name)
@@ -73,7 +73,11 @@ func New(cfg config.Config, store *state.Store, jobs JobsAPI, providers map[stri
 			return nil, fmt.Errorf("pool %s options: %w", pool.Name, err)
 		}
 	}
-	err := store.Update(func(saved *state.State) error {
+	runnerOptions, err := cfg.RunnerOptions()
+	if err != nil {
+		return nil, err
+	}
+	err = store.Update(func(saved *state.State) error {
 		configured := map[string]bool{}
 		for _, pool := range cfg.Pools {
 			configured[pool.Name] = true
@@ -138,7 +142,11 @@ func New(cfg config.Config, store *state.Store, jobs JobsAPI, providers map[stri
 	if err != nil {
 		return nil, err
 	}
-	return c, nil
+	return &Controller{
+		cfg: cfg, store: store, jobs: jobs, providers: providers, log: logger,
+		wake: make(chan struct{}, 1), now: time.Now, first: true, metrics: NewMetrics(),
+		runnerOptions: runnerOptions,
+	}, nil
 }
 
 func (c *Controller) Wake() {
@@ -539,7 +547,7 @@ func (c *Controller) observe(inventory map[string]map[string]provider.Resource) 
 
 func (c *Controller) spec(pool config.Pool, index int) provider.RunnerSpec {
 	spec := provider.RunnerSpec{Name: fmt.Sprintf("%s/%s/%d", c.cfg.ControllerID, pool.Name, index), GitLabURL: c.cfg.GitLabURL,
-		Token: pool.Token, Jobs: pool.JobsPerInstance, Options: c.cfg.Runtime}
+		Token: pool.Token, Jobs: pool.JobsPerInstance, Options: c.runnerOptions[pool.Name]}
 	data, _ := json.Marshal(struct {
 		Runner     provider.RunnerSpec
 		Compute    json.RawMessage

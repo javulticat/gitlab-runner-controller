@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.0 — 2026-12-13
+
+- Add an optional `runner` object to each pool. Pool keys override global
+  `runner` defaults one key at a time, so pools can use different runner images
+  or other adapter settings. The adapter receives the result in
+  `RunnerSpec.options`. Wire protocol 1 and the Go SDK are unchanged.
+- Preserve runner options and configuration revisions when upgrading from
+  v0.1.1 with omitted or empty pool overrides. Changing runner settings is
+  allowed with saved handles. Healthy managers keep their settings until idle
+  release.
+- Update the Go module and container build image to Go 1.27.5.
+
 ## v0.1.1 — 2026-11-13
 
 - Treat refresh throttling and pending authoritative GitLab synchronization as

@@ -28,7 +28,7 @@ Adapter-specific JSON is validated by the adapter during normal operation.
 | `request_timeout` | `50s` | Adapter operation timeout; maximum `5m` |
 | `readiness_timeout` | `5m` | Maximum bootstrap or health-recovery wait before a visible readiness failure and retry backoff |
 | `pending_probe_timeout` | Greater of `observation_grace` and twice `jobs_poll_interval` | Available healthy runner time for one protected pending-job attempt; explicit value must be at least `jobs_poll_interval` |
-| `runner` | `{}` | Opaque runner configuration passed to the adapter |
+| `runner` | `{}` | Adapter-defined runner defaults shared by all pools |
 
 Durations are strings between `1s` and `24h`, subject to the listed relationships.
 GitLab requests have a 12-second timeout. A complete reconciliation has a
@@ -166,6 +166,7 @@ the adapter enforce additional restrictions.
 | `protected_pending_policy` | `probe_once` by default; `strict` blocks attempts when protected eligibility is unknown |
 | `protected_probe_max_hosts` | New host starts for one uncertain job; default two, configurable from 1 to 10 |
 | `adopt_ids` | Optional ordered existing resource IDs bound to slots 0, 1, … |
+| `runner` | Optional JSON object that overrides individual top-level keys in the global `runner` object |
 | `options` | Opaque JSON object of adapter-specific compute and location settings |
 
 At most 100 pools and 1,000 configured slots are accepted. Shrinking a pool keeps
@@ -175,14 +176,31 @@ IDs remain recorded, so a destroyed disposable resource is not adopted again
 after its slot is reused or the controller restarts. Use `resolve-create` for
 interrupted creation rather than `adopt_ids`.
 
-The global `runner` object defaults to `{}`. Its keys are adapter-defined; the
-controller requires no particular executor, container engine, image, guest OS,
-or bootstrap tool. The adapter receives it as `RunnerSpec.options`, alongside
-name, GitLab URL, transient token, concurrency, and revision. Pool `options` is a
-separate object describing compute placement or shape.
+The adapter defines the keys in `runner`. Each pool inherits the global object
+(default `{}`) and can add or replace top-level keys. An override replaces the
+entire value, including a nested object or array. A key set to `null` passes
+`null` to the adapter. The `runner` field itself must be an object.
 
-Runner configuration, pool options, and provider `revision` contribute to the
-configuration revision. Healthy managers keep their deployed settings until idle
-release. Compute/location options and `runner_id` cannot change while saved
-handles exist; migrate or replace those resources deliberately. See [operations](operations.md)
-for rotation and recovery.
+For example, suppose an adapter accepts these global defaults.
+
+```json
+{"runner": {"image": "base", "cache": {"enabled": true}}}
+```
+
+With `"runner": {"image": "build"}` in one pool, the adapter receives the
+following `RunnerSpec.options` on both create and configure.
+
+```json
+{"image": "build", "cache": {"enabled": true}}
+```
+
+Omitting a pool's `runner` and setting it to `{}` produce the same options and
+configuration revision. The controller computes each pool's revision from its
+effective settings, so changing a global key has no effect on pools that override it.
+You can change runner settings while saved handles exist. Healthy managers keep
+their current settings until idle release.
+
+Pool `options` describes compute placement or shape. It also contributes to the
+configuration revision, along with the provider's deployment `revision`.
+Compute/location options and `runner_id` cannot change while saved handles exist.
+See [operations](operations.md) for rotation and recovery.

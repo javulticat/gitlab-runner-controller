@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -60,6 +61,7 @@ type Pool struct {
 	ProtectedProbeMaxHosts int             `json:"protected_probe_max_hosts,omitempty"`
 	AdoptIDs               []string        `json:"adopt_ids,omitempty"`
 	Options                json.RawMessage `json:"options"`
+	Runner                 json.RawMessage `json:"runner,omitempty"`
 	Token                  string          `json:"-"`
 }
 
@@ -225,6 +227,9 @@ func (c Config) Validate() error {
 	if len(c.Pools) == 0 || len(c.Pools) > 100 {
 		return errors.New("pools must contain between 1 and 100 entries")
 	}
+	if _, err := runnerObject(c.Runtime); err != nil {
+		return err
+	}
 	for name, p := range c.Providers {
 		if !identifier.MatchString(name) || p.Identity == "" || len(p.Identity) > 256 || strings.ContainsAny(p.Identity, "\r\n\x00") || (p.Lifecycle != provider.Retained && p.Lifecycle != provider.Disposable) || p.MaxRunning < 1 || p.MaxRunning > 1000 || !envName.MatchString(p.CommandEnv) {
 			return errors.New("each provider needs a valid name, identity, lifecycle, command_env, and max_running between 1 and 1000")
@@ -260,6 +265,9 @@ func (c Config) Validate() error {
 			return errors.New("pool names must be valid and unique")
 		}
 		seenNames[p.Name] = true
+		if _, err := p.runnerOverrides(); err != nil {
+			return err
+		}
 		if _, ok := c.Providers[p.Provider]; !ok {
 			return fmt.Errorf("pool %s references an unknown provider", p.Name)
 		}
@@ -303,11 +311,52 @@ func (c Config) Validate() error {
 	if c.PendingProbeTimeout != 0 && (c.PendingProbeTimeout < c.JobsPollInterval || c.PendingProbeTimeout > Duration(24*time.Hour)) {
 		return errors.New("pending_probe_timeout must cover at least one jobs_poll_interval and be at most 24h")
 	}
-	var runtime map[string]json.RawMessage
-	if err := json.Unmarshal(c.Runtime, &runtime); err != nil || runtime == nil {
-		return errors.New("runner must be a JSON object of adapter-defined options")
-	}
 	return nil
+}
+
+func runnerObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var options map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &options); err != nil || options == nil {
+		return nil, errors.New("runner must be a JSON object of adapter-defined options")
+	}
+	return options, nil
+}
+
+func (p Pool) runnerOverrides() (map[string]json.RawMessage, error) {
+	if p.Runner == nil {
+		return nil, nil
+	}
+	options, err := runnerObject(p.Runner)
+	if err != nil {
+		return nil, fmt.Errorf("pool %s %w", p.Name, err)
+	}
+	return options, nil
+}
+
+func (c Config) RunnerOptions() (map[string]json.RawMessage, error) {
+	defaults, err := runnerObject(c.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	byPool := make(map[string]json.RawMessage, len(c.Pools))
+	for _, pool := range c.Pools {
+		overrides, err := pool.runnerOverrides()
+		if err != nil {
+			return nil, err
+		}
+		if len(overrides) == 0 {
+			// Re-encoding the defaults can reorder keys and change existing revisions.
+			byPool[pool.Name] = c.Runtime
+			continue
+		}
+		merged := maps.Clone(defaults)
+		maps.Copy(merged, overrides)
+		byPool[pool.Name], err = json.Marshal(merged)
+		if err != nil {
+			return nil, fmt.Errorf("pool %s: encode runner options: %w", pool.Name, err)
+		}
+	}
+	return byPool, nil
 }
 
 func (p Pool) ProbeMaxHosts() int {

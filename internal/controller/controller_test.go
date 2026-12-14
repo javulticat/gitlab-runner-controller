@@ -926,19 +926,105 @@ func TestComputeOptionsCannotChangeWhileSavedHandlesExist(t *testing.T) {
 	}
 }
 
-func TestRuntimeAndTokenUpdatesWaitForIdleStopAndResume(t *testing.T) {
+func TestRunnerOptionsPreserveLegacyRevision(t *testing.T) {
+	p := testPool("linux", 1, 2, 0)
+	p.Options = json.RawMessage(`{"shape":"small"}`)
+	f := setup(t, p)
+	// The v0.1.1 revision includes the original order of the runner keys.
+	const defaults = `{"image":"base", "cache":{"enabled":true}, "build":9007199254740993}`
+	const revision = "cc224b2902f5fb9175b02143310e332a6b8ffc805082fd56c8cf960d62c1c273"
+	f.cfg.Runtime = json.RawMessage(defaults)
+	for _, runner := range []json.RawMessage{nil, json.RawMessage(`{ }`)} {
+		f.cfg.Pools[0].Runner = runner
+		f.construct(t)
+		spec := f.c.spec(f.cfg.Pools[0], 0)
+		if string(spec.Options) != defaults || spec.Revision != revision {
+			t.Fatalf("pool runner %s: options = %s, revision = %s", runner, spec.Options, spec.Revision)
+		}
+	}
+}
+
+func TestPoolRunnerOptionsReachCreateAndConfigure(t *testing.T) {
+	custom := testPool("custom", 1, 1, 0)
+	custom.Runner = json.RawMessage(`{"image":"custom","cache":{"path":"local"},"limit":null,"extra":[1,2]}`)
+	custom.Options = json.RawMessage(`{"image":"host"}`)
+	other := testPool("other", 1, 1, 0)
+	other.Runner = json.RawMessage(`{"limit":0}`)
+	f := setupLifecycle(t, provider.Disposable, custom, other, testPool("default", 1, 1, 0))
+	const defaults = `{"image":"base","cache":{"enabled":true},"limit":4,"build":9007199254740993}`
+	f.cfg.Runtime = json.RawMessage(defaults)
+	f.construct(t)
+	f.api.jobs = []state.Job{job(1, "pending", "custom"), job(2, "pending", "other"), job(3, "pending", "default")}
+	f.step(t, 0)
+	f.step(t, 15*time.Second)
+
+	want := map[string]string{
+		"custom":  `{"build":9007199254740993,"cache":{"path":"local"},"extra":[1,2],"image":"custom","limit":null}`,
+		"other":   `{"build":9007199254740993,"cache":{"enabled":true},"image":"base","limit":0}`,
+		"default": defaults,
+	}
+	if f.host.creates != len(want) || f.host.configures != len(want) {
+		t.Fatalf("creates = %d, configures = %d", f.host.creates, f.host.configures)
+	}
+	deployed := f.store.Snapshot()
+	calls := map[string][]provider.RunnerSpec{
+		"create":    f.host.specs[:f.host.creates],
+		"configure": f.host.specs[f.host.creates:],
+	}
+	for _, pool := range f.cfg.Pools {
+		name := f.cfg.ControllerID + "/" + pool.Name + "/0"
+		revision := deployed.Pools[pool.Name].Slots[0].RuntimeRevision
+		for operation, specs := range calls {
+			i := slices.IndexFunc(specs, func(spec provider.RunnerSpec) bool { return spec.Name == name })
+			if i < 0 {
+				t.Fatalf("missing %s call for %s", operation, name)
+			}
+			if string(specs[i].Options) != want[pool.Name] || specs[i].Revision != revision {
+				t.Errorf("%s %s: options = %s, revision = %s", operation, name, specs[i].Options, specs[i].Revision)
+			}
+		}
+	}
+
+	f.cfg.Runtime = json.RawMessage(strings.Replace(defaults, "base", "updated", 1))
+	f.construct(t)
+	for _, pool := range f.cfg.Pools {
+		previous := deployed.Pools[pool.Name].Slots[0].RuntimeRevision
+		changed := f.c.spec(pool, 0).Revision != previous
+		inheritsImage := pool.Name != custom.Name
+		if changed != inheritsImage {
+			t.Fatalf("unexpected revision change for %s after updating the global image", pool.Name)
+		}
+	}
+}
+
+func TestRunnerUpdatesWaitForIdleStopAndResume(t *testing.T) {
+	const updated = `{"executor":"updated"}`
+	t.Run("global runner, token and deployment", func(t *testing.T) {
+		testRunnerUpdate(t, updated, func(cfg *config.Config) {
+			cfg.Runtime = json.RawMessage(updated)
+			cfg.Pools[0].Token = "glrt-rotated-test"
+			spec := cfg.Providers["host"]
+			spec.Revision = "2"
+			cfg.Providers["host"] = spec
+		})
+	})
+	t.Run("pool runner only", func(t *testing.T) {
+		testRunnerUpdate(t, updated, func(cfg *config.Config) {
+			cfg.Pools[0].Runner = json.RawMessage(updated)
+		})
+	})
+}
+
+func testRunnerUpdate(t *testing.T, wantOptions string, update func(*config.Config)) {
+	t.Helper()
 	p := testPool("linux", 1, 1, 0)
 	p.AdoptIDs = []string{"owned"}
 	f := setup(t, p)
 	f.api.jobs = []state.Job{job(1, "running", "linux")}
 	f.step(t, 0)
 	previous := f.store.Snapshot().Pools[p.Name].Slots[0].RuntimeRevision
-	f.cfg.Runtime = json.RawMessage(`{"executor":"updated"}`)
-	f.cfg.Pools[0].Token = "glrt-rotated-test"
-	spec := f.cfg.Providers["host"]
-	spec.Revision = "2"
-	f.cfg.Providers["host"] = spec
-	f.construct(t)
+	update(&f.cfg)
+	f.restart(t)
 	f.step(t, 15*time.Second)
 	if f.host.configures != 1 || f.store.Snapshot().Pools[p.Name].Slots[0].RuntimeRevision != previous {
 		t.Fatal("healthy running manager was reconfigured during active work")
@@ -951,7 +1037,7 @@ func TestRuntimeAndTokenUpdatesWaitForIdleStopAndResume(t *testing.T) {
 	f.step(t, time.Minute)
 	f.step(t, 15*time.Second)
 	latest := f.host.specs[len(f.host.specs)-1]
-	if f.host.stops != 1 || f.host.resumes != 1 || f.host.configures != 2 || latest.Token != f.cfg.Pools[0].Token || string(latest.Options) != string(f.cfg.Runtime) || latest.Revision == previous {
+	if f.host.stops != 1 || f.host.resumes != 1 || f.host.configures != 2 || latest.Token != f.cfg.Pools[0].Token || string(latest.Options) != wantOptions || latest.Revision == previous {
 		t.Fatalf("idle release did not apply the current configuration: stops=%d resumes=%d configures=%d runtime=%s", f.host.stops, f.host.resumes, f.host.configures, latest.Options)
 	}
 }

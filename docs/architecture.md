@@ -163,13 +163,17 @@ An unchanged transaction does not advance the revision or write the snapshot.
 
 ## Runner configuration and process boundary
 
-The global `runner` object and per-pool compute `options` are opaque JSON. The
-controller sends runner name, GitLab URL, token, concurrency, runner options, and
-configuration revision through JSON stdin. The adapter implements secure
-bootstrap, ownership checks, health, and graceful drain for its runtime.
+The controller resolves each pool's `runner` settings at startup. Pool keys
+replace individual top-level values in the global `runner` object. The adapter
+defines the meaning of those values and the separate pool compute `options`.
+The controller sends runner name, GitLab URL, token, concurrency, resolved
+runner options, and configuration revision through JSON stdin. The adapter
+implements secure bootstrap, ownership checks, health, and graceful drain.
 
-The revision includes runner configuration, pool options, and provider deployment
-revision. Healthy running managers retain their deployed configuration until idle
+The revision includes the resolved runner configuration, pool compute options,
+and provider deployment revision. Pools without overrides retain the original
+global JSON key order because it affects the revision hash.
+Healthy running managers retain their deployed configuration until idle
 release. Configuration changes apply to the next configured host without
 interrupting live jobs. A retained adapter preserves manager identity across
 stop/resume as part of its hosting contract.

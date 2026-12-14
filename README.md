@@ -59,8 +59,10 @@ Edit `controller.json` and `.env`: replace project `123`, the expected account
 identity, adapter command and environment mappings, runner IDs, pools, and
 capacity policy.
 The examples are placeholders; an external adapter is required. Read its own
-documentation for compute options and runner configuration. Use an absolute
-executable path and keep credentials out of command arguments.
+documentation for compute options and runner configuration. Set shared defaults
+in the global `runner` object and [override individual keys per pool](docs/configuration.md#pools-and-runner-configuration)
+to use different runner images or other settings. Use an absolute executable
+path and keep credentials out of command arguments.
 
 The application does not read `.env`; load it through your shell or host:
 

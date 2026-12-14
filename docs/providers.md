@@ -121,8 +121,10 @@ Common request fields:
 | `owner` | Expected manager ownership identity for `healthy` and `drain` |
 
 Runner JSON has `name`, `gitlab_url`, `token`, `jobs`, `options`, and `revision`.
-Its `options` object is the global runner configuration, distinct from compute
-`options`. The token must remain transient and private. The adapter defines its
+For both `create` and `configure`, `runner.options` contains the global runner
+settings with the [pool's top-level overrides](configuration.md#pools-and-runner-configuration)
+already applied. The request's separate `options` object contains compute
+settings. The token must remain transient and private. The adapter defines its
 executor, image, installation, files, and manager identity persistence; the
 controller assumes none of those details.
 

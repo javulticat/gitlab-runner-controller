@@ -92,6 +92,37 @@ func TestValidationRejectsUnsafeAndAmbiguousConfiguration(t *testing.T) {
 	}
 }
 
+func configEnvironment(t *testing.T, c Config) map[string]string {
+	t.Helper()
+	command, err := json.Marshal(c.Providers["host"].Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"GITLAB_API_TOKEN": c.GitLabToken, "GITLAB_WEBHOOK_SECRET": c.WebhookSecret, "ADMIN_TOKEN": c.AdminToken,
+		"LINUX_TOKEN": c.Pools[0].Token, "HOST_COMMAND": string(command), "HOST_TOKEN": "child-api-secret",
+	}
+}
+
+func TestLoadRejectsNonObjectPoolRunner(t *testing.T) {
+	c := valid()
+	environment := configEnvironment(t, c)
+	for _, raw := range []string{`null`, `[]`, `"private-value"`, `42`, `false`} {
+		t.Run(raw, func(t *testing.T) {
+			c.Pools[0].Runner = json.RawMessage(raw)
+			data, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			environment["CONTROLLER_CONFIG_JSON"] = string(data)
+			_, err = Load("", func(name string) string { return environment[name] })
+			if err == nil || !strings.Contains(err.Error(), "pool linux runner must be a JSON object") || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("unexpected config error: %v", err)
+			}
+		})
+	}
+}
+
 func TestStrictDecodeAndSecretResolution(t *testing.T) {
 	for _, content := range []string{`{"unknown":true}`, `{} {}`, `null`, `{"poll_interval":15}`} {
 		cfg := Defaults()
@@ -100,6 +131,7 @@ func TestStrictDecodeAndSecretResolution(t *testing.T) {
 		}
 	}
 	c := valid()
+	c.Pools[0].Runner = json.RawMessage(`{"image":"custom"}`)
 	data, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -108,18 +140,17 @@ func TestStrictDecodeAndSecretResolution(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	environment := map[string]string{"GITLAB_API_TOKEN": c.GitLabToken, "GITLAB_WEBHOOK_SECRET": c.WebhookSecret, "ADMIN_TOKEN": c.AdminToken, "LINUX_TOKEN": c.Pools[0].Token, "PORT": "8088", "STORAGE_DIR": "/state"}
-	command, err := json.Marshal(c.Providers["host"].Command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	environment["HOST_COMMAND"], environment["HOST_TOKEN"] = string(command), "child-api-secret"
+	environment := configEnvironment(t, c)
+	environment["PORT"], environment["STORAGE_DIR"] = "8088", "/state"
 	loaded, err := Load(path, func(name string) string { return environment[name] })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.ListenAddr != ":8088" || loaded.StatePath != "/state/state.json" || loaded.Pools[0].Token != c.Pools[0].Token {
 		t.Fatal("environment overrides were not resolved")
+	}
+	if string(loaded.Pools[0].Runner) != string(c.Pools[0].Runner) {
+		t.Fatal("pool runner overrides were lost during load")
 	}
 	encoded, err := json.Marshal(loaded)
 	if err != nil || strings.Contains(string(encoded), "child-api-secret") || len(loaded.Providers["host"].Env) != 1 {

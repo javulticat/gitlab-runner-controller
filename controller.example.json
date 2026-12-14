@@ -45,6 +45,7 @@
       "runner_id": 1002,
       "protected_pending_policy": "probe_once",
       "runner_token_env": "GITLAB_RUNNER_PROTECTED_TOKEN",
+      "runner": {},
       "options": {}
     }
   ],

@@ -4,7 +4,7 @@
 
 | Version | Security support |
 | --- | --- |
-| v0.1.x | Latest patch supported |
+| v0.2.x | Latest patch supported |
 
 ## Reporting a vulnerability
 
